@@ -108,6 +108,18 @@ impl Repo {
         );
         Ok(String::from_utf8(o.stdout)?)
     }
+    fn database(&self) -> Result<PathBuf> {
+        if self.directory.is_file() {
+            ensure!(
+                self.directory.canonicalize()? == self.work_tree.join(".git").canonicalize()?,
+                "Unexpected Git pointer"
+            );
+            return Ok(PathBuf::from(
+                self.run(&["rev-parse", "--absolute-git-dir"])?.trim_end(),
+            ));
+        }
+        Ok(self.directory.clone())
+    }
     pub fn check(&self) -> Result<()> {
         ensure!(
             self.work_tree.is_absolute()
@@ -120,22 +132,29 @@ impl Repo {
             "Missing commit identity"
         );
         let work = self.work_tree.canonicalize()?;
-        let db = self.directory.canonicalize()?;
-        ensure!(
-            db == work.join(".git")
-                || (!db.starts_with(&work)
-                    && !work.starts_with(&db)
-                    && !work.join(".git").exists()),
-            "Unexpected nested repository"
-        );
-        if db != work.join(".git") {
-            let configured = self
-                .run(&["config", "--local", "--path", "--get", "core.worktree"])
-                .context("Split Git directory needs local core.worktree")?;
+        let db = self.database()?.canonicalize()?;
+        let dot = self.work_tree.join(".git");
+        if dot.try_exists()? {
+            let resolved = self.run(&["rev-parse", "--resolve-git-dir", ".git"])?;
             ensure!(
-                db.join(configured.trim()).canonicalize()? == work,
-                "Wrong work tree for this Git directory"
+                self.work_tree.join(resolved.trim_end()).canonicalize()? == db,
+                "Worktree .git points to a different repository"
             );
+        }
+        if db != work.join(".git") {
+            ensure!(
+                !db.starts_with(&work) && !work.starts_with(&db),
+                "Unexpected nested repository"
+            );
+            if !dot.is_file() {
+                let configured = self
+                    .run(&["config", "--local", "--path", "--get", "core.worktree"])
+                    .context("Split Git directory needs local core.worktree")?;
+                ensure!(
+                    db.join(configured.trim()).canonicalize()? == work,
+                    "Wrong work tree for this Git directory"
+                );
+            }
         }
         ensure!(
             self.run(&["symbolic-ref", "HEAD"])?.trim() == format!("refs/heads/{}", self.branch),
@@ -268,10 +287,11 @@ impl Repo {
                 f.path
             );
         }
-        let index = self.directory.join("index");
-        let lock = self.directory.join("index.lock");
+        let db = self.database()?;
+        let index = db.join("index");
+        let lock = db.join("index.lock");
 
-        let temp = tempfile::tempdir_in(&self.directory)?;
+        let temp = tempfile::tempdir_in(&db)?;
         let pending = temp.path().join("index");
         let guard = fs::File::create_new(&lock).context("Cannot reserve index")?;
         drop(guard);
@@ -496,6 +516,27 @@ mod tests {
         assert_eq!(r.head()?, head);
         assert_eq!(index, fs::read(r.directory.join("index"))?);
         assert_eq!(r.scan()?.len(), 1);
+        Ok(())
+    }
+    #[test]
+    fn pointer_uses_external_index() -> Result<()> {
+        let (_tmp, mut r) = fixture();
+        r.run(&["config", "--unset", "core.worktree"])?;
+        let db = r.directory.clone();
+        r.directory = r.work_tree.join(".git");
+        fs::write(&r.directory, "gitdir: ../split.git\n")?;
+        let path = r.work_tree.join("file");
+        for data in ["first", "second"] {
+            fs::write(&path, data)?;
+            let mut files = r.scan()?;
+            files[0].selected = true;
+            r.commit(&r.head()?, &files, "file: update")?;
+            assert!(r.scan()?.is_empty());
+            assert!(db.join("index").is_file());
+        }
+        fs::write(db.join("index.lock"), "busy")?;
+        assert!(r.scan().is_err());
+        assert_eq!(fs::read_to_string(&r.directory)?, "gitdir: ../split.git\n");
         Ok(())
     }
 }
