@@ -248,7 +248,12 @@ impl Repo {
         ensure!(files.iter().any(|f| f.selected), "Select files");
         let fresh = self.scan()?;
         let verify = || -> Result<()> {
-            ensure!(self.head()? == head, "HEAD changed. Refresh.");
+            ensure!(
+                self.head()? == head
+                    && self.run(&["symbolic-ref", "HEAD"])?.trim()
+                        == format!("refs/heads/{}", self.branch),
+                "Branch or HEAD changed. Refresh."
+            );
             Ok(())
         };
         verify()?;
@@ -274,6 +279,11 @@ impl Repo {
         let result = (|| {
             if index.exists() {
                 fs::copy(&index, &pending)?;
+                ensure!(
+                    self.run(&["diff", "--cached", "--no-renames", "--name-only", "-z"])?
+                        .is_empty(),
+                    "Git index changed during capture"
+                );
             }
 
             let invoke = |args: &[&str], input: &[u8]| -> Result<Vec<u8>> {
@@ -312,6 +322,19 @@ impl Repo {
                 &["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"],
                 &names,
             )?;
+            for f in &chosen {
+                let path = self.work_tree.join(&f.path);
+                if let Some((size, time)) = f.stamp {
+                    let meta = path.metadata()?;
+                    ensure!(
+                        meta.len() == size && meta.modified()? == time,
+                        "Changed while staging: {}",
+                        f.path
+                    );
+                } else {
+                    ensure!(!path.try_exists()?, "Deleted path reappeared: {}", f.path);
+                }
+            }
             let staged = invoke(
                 &["diff", "--cached", "--name-only", "--no-renames", "-z"],
                 b"",

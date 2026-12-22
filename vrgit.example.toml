@@ -1,7 +1,7 @@
 [git]
 executable = 'C:\Program Files\Git\cmd\git.exe'
-directory = 'D:\Modding\VoidRim\raw.git'
-work_tree = 'D:\Modlists\VoidRim'
+directory = 'D:\Projects\Example\raw.git'
+work_tree = 'D:\Modlists\Example'
 branch = 'main'
 name = 'YOUR_ALIAS'
 email = 'YOUR_NOREPLY_ADDRESS'

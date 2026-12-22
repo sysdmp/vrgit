@@ -29,6 +29,7 @@ fn main() -> Result<()> {
     let cfg: git::Config = toml::from_str(
         &fs::read_to_string(&path).with_context(|| format!("Read {}", path.display()))?,
     )?;
+    cfg.git.check()?;
     let head = cfg.git.head()?;
     let files = cfg.git.scan()?;
     if status {
