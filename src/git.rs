@@ -128,6 +128,15 @@ impl Repo {
                     && !work.join(".git").exists()),
             "Unexpected nested repository"
         );
+        if db != work.join(".git") {
+            let configured = self
+                .run(&["config", "--local", "--path", "--get", "core.worktree"])
+                .context("Split Git directory needs local core.worktree")?;
+            ensure!(
+                db.join(configured.trim()).canonicalize()? == work,
+                "Wrong work tree for this Git directory"
+            );
+        }
         ensure!(
             self.run(&["symbolic-ref", "HEAD"])?.trim() == format!("refs/heads/{}", self.branch),
             "Unexpected branch"
@@ -204,7 +213,7 @@ impl Repo {
         Ok(files)
     }
     pub fn preview(&self, f: &File) -> Result<String> {
-        let spec = format!("HEAD:{}", &f.path);
+        let spec = format!("HEAD:{}", f.path);
         let old = if f.kind == 'A' {
             0
         } else {
@@ -256,27 +265,32 @@ impl Repo {
         }
         let index = self.directory.join("index");
         let lock = self.directory.join("index.lock");
-        let mut guard = fs::File::create_new(&lock).context("Cannot reserve index")?;
+
+        let temp = tempfile::tempdir_in(&self.directory)?;
+        let pending = temp.path().join("index");
+        let guard = fs::File::create_new(&lock).context("Cannot reserve index")?;
+        drop(guard);
         let mut published = false;
         let result = (|| {
             if index.exists() {
-                std::io::copy(&mut fs::File::open(&index)?, &mut guard)?;
+                fs::copy(&index, &pending)?;
             }
-            drop(guard);
-            if !index.exists() {
-                fs::remove_file(&lock)?;
-            }
+
             let invoke = |args: &[&str], input: &[u8]| -> Result<Vec<u8>> {
                 let mut child = self
                     .cmd()
-                    .env("GIT_INDEX_FILE", &lock)
+                    .env("GIT_INDEX_FILE", &pending)
                     .args(args)
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())
                     .spawn()?;
-                let sent = child.stdin.take().unwrap().write_all(input);
-                let o = child.wait_with_output()?;
+                let mut stdin = child.stdin.take().unwrap();
+                let (o, sent) = std::thread::scope(|s| {
+                    let writer = s.spawn(move || stdin.write_all(input));
+                    (child.wait_with_output(), writer.join().unwrap())
+                });
+                let o = o?;
                 ensure!(
                     o.status.success(),
                     "git {}: {}",
@@ -320,6 +334,8 @@ impl Repo {
                 message.as_bytes(),
             )?;
             published = true;
+            fs::rename(&pending, &lock)
+                .context("Commit made, rebuild Git index before proceeding")?;
             fs::rename(&lock, &index).context(
                 "Committed but index replacement failed. Recover index.lock before continuing",
             )?;
@@ -329,5 +345,134 @@ impl Repo {
             let _ = fs::remove_file(lock);
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn fixture() -> (tempfile::TempDir, Repo) {
+        let tmp = tempfile::tempdir().unwrap();
+        let work_tree = tmp.path().join("portable instance");
+        let directory = tmp.path().join("split.git");
+        fs::create_dir(&work_tree).unwrap();
+        let r = Repo {
+            executable: None,
+            directory,
+            work_tree,
+            branch: "main".into(),
+            name: "Test Modder".into(),
+            email: "test@example.invalid".into(),
+        };
+        assert!(
+            r.cmd()
+                .args(["init", "-b", "main"])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        r.run(&["config", "core.worktree", r.work_tree.to_str().unwrap()])
+            .unwrap();
+        (tmp, r)
+    }
+    #[test]
+    fn scope() {
+        let rules = Rules::default();
+        for (path, expected) in [
+            ("mods/CBBE/foo/bar.dds", "mods/CBBE: "),
+            (
+                "tools/xEdit/Edit Scripts/a.pas",
+                "tools/xEdit/Edit Scripts: ",
+            ),
+            ("ModOrganizer.ini", "ModOrganizer.ini: "),
+        ] {
+            assert_eq!(rules.prefix([path].into_iter()), expected);
+        }
+        assert_eq!(rules.prefix(["mods/A/t", "mods/B/t"].into_iter()), "*: ");
+    }
+    #[test]
+    fn split_and_merge() -> Result<()> {
+        let (_tmp, r) = fixture();
+        let dir = r.work_tree.join("mods/[test] 雪");
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join("meta.ini"), b"old\r\n")?;
+        fs::write(dir.join("a.dds"), [0, 2, 3])?;
+        fs::write(r.work_tree.join("other"), b"not selected")?;
+        fs::write(r.work_tree.join("skip.log"), b"ignore")?;
+        fs::write(r.directory.join("info/exclude"), "*.log\n")?;
+        let mut files = r.scan()?;
+        assert_eq!(files.len(), 3);
+        for f in &mut files {
+            f.selected = f.path.starts_with("mods/");
+        }
+        let id = r.commit("", &files, "mods/test: install\n\none\ntwo\n")?;
+        assert_eq!(r.run(&["show", "HEAD:mods/[test] 雪/meta.ini"])?, "old\r\n");
+        assert_eq!(
+            r.run(&["log", "-1", "--format=%an %ae %cn %ce"])?.trim(),
+            "Test Modder test@example.invalid Test Modder test@example.invalid"
+        );
+        assert_eq!(
+            r.run(&["log", "-1", "--format=%B"])?.trim(),
+            "mods/test: install\n\none\ntwo"
+        );
+        assert_eq!(r.scan()?.len(), 1);
+        fs::remove_file(dir.join("a.dds"))?;
+        fs::write(dir.join("meta.ini"), "new version")?;
+        fs::write(dir.join("new.dds"), [0, 3])?;
+        files = r.scan()?;
+        for f in &mut files {
+            f.selected = f.path.starts_with("mods/");
+            let _ = r.preview(f)?;
+        }
+        r.commit(&id, &files, "mods/test: merge")?;
+        assert_eq!(r.scan()?[0].path, "other");
+        assert_eq!(
+            r.run(&["ls-tree", "-r", "--name-only", "HEAD"])?
+                .lines()
+                .count(),
+            2
+        );
+        Ok(())
+    }
+    #[test]
+    fn refuse_drift_and_staged_files() -> Result<()> {
+        let (_tmp, r) = fixture();
+        let p = r.work_tree.join("file");
+        fs::write(&p, "hello")?;
+        let mut files = r.scan()?;
+        files[0].selected = true;
+        fs::write(&p, "changed")?;
+        assert!(r.commit("", &files, "subject").is_err());
+        r.run(&["add", "file"])?;
+        assert!(r.scan().is_err());
+        assert!(r.head()?.is_empty());
+        Ok(())
+    }
+    #[test]
+    fn failed_hook_leaves_index_untouched() -> Result<()> {
+        let (_tmp, r) = fixture();
+        let p = r.work_tree.join("file");
+        fs::write(&p, "original")?;
+        let mut files = r.scan()?;
+        files[0].selected = true;
+        let head = r.commit("", &files, "first")?;
+        let hooks = r.directory.join("hooks");
+        r.run(&["config", "core.hooksPath", hooks.to_str().unwrap()])?;
+        fs::write(hooks.join("pre-commit"), "#!/bin/sh\nexit 1\n")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(hooks.join("pre-commit"), fs::Permissions::from_mode(0o755))?;
+        }
+        fs::write(&p, "edited")?;
+        let mut files = r.scan()?;
+        files[0].selected = true;
+        let index = fs::read(r.directory.join("index"))?;
+        assert!(r.commit(&head, &files, "reject").is_err());
+        assert_eq!(r.head()?, head);
+        assert_eq!(index, fs::read(r.directory.join("index"))?);
+        assert_eq!(r.scan()?.len(), 1);
+        Ok(())
     }
 }
