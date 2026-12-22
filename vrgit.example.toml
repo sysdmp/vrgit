@@ -1,0 +1,18 @@
+[git]
+executable = 'C:\Program Files\Git\cmd\git.exe'
+directory = 'D:\Modding\VoidRim\raw.git'
+work_tree = 'D:\Modlists\VoidRim'
+branch = 'main'
+name = 'YOUR_ALIAS'
+email = 'YOUR_NOREPLY_ADDRESS'
+
+[commit]
+max_scope_depth = 3
+fallback_scope = '*'
+
+[commit.scope_depth]
+mods = 2
+profiles = 2
+plugins = 2
+root = 2
+tools = 3
