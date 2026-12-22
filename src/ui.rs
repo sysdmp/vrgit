@@ -96,7 +96,7 @@ fn field(title: &str, active: bool) -> Block<'_> {
             Color::DarkGray
         }))
 }
-pub fn run(cfg: Config, mut head: String, mut files: Vec<File>) -> Result<()> {
+pub fn run(cfg: Config, head: String, files: Vec<File>) -> Result<()> {
     ensure!(
         io::stdin().is_terminal() && io::stdout().is_terminal(),
         "Interactive terminal required or use --status"
@@ -105,6 +105,15 @@ pub fn run(cfg: Config, mut head: String, mut files: Vec<File>) -> Result<()> {
     let _restore = Restore;
     execute!(io::stdout(), EnterAlternateScreen)?;
     let mut term = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+    session(&mut term, cfg, head, files, event::read)
+}
+fn session(
+    term: &mut Terminal<impl Backend>,
+    cfg: Config,
+    mut head: String,
+    mut files: Vec<File>,
+    mut read: impl FnMut() -> io::Result<Event>,
+) -> Result<()> {
     let mut closed = BTreeSet::new();
     let mut state = ListState::default();
     let mut pos = 0usize;
@@ -147,9 +156,7 @@ pub fn run(cfg: Config, mut head: String, mut files: Vec<File>) -> Result<()> {
  _=>"Tab next   Esc tree   Ctrl+S commit"}};
  f.render_widget(Paragraph::new(hint),help);
  })?;
-        let Event::Key(key) = event::read()? else {
-            continue;
-        };
+        let Event::Key(key) = read()? else { continue };
         if key.kind == KeyEventKind::Release {
             continue;
         }
@@ -182,6 +189,10 @@ pub fn run(cfg: Config, mut head: String, mut files: Vec<File>) -> Result<()> {
             }
             pos = 0;
         } else if k == K::Char('s') && key.modifiers.contains(M::CONTROL) {
+            if subject.lines().len() != 1 {
+                notice = "Subject must be one line".into();
+                continue;
+            }
             let title = subject.lines()[0].trim();
             if count == 0 || title.is_empty() || title.ends_with(':') {
                 notice = "Select changes and complete the subject".into();
@@ -343,4 +354,88 @@ pub fn run(cfg: Config, mut head: String, mut files: Vec<File>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::KeyEvent;
+    use std::{fs, process::Command};
+    #[test]
+    fn interactive_checkpoint() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let work = tmp.path().join("work");
+        fs::create_dir(&work)?;
+        let mut cfg: Config = toml::from_str(include_str!("../vrgit.example.toml"))?;
+        let repo = &mut cfg.git;
+        repo.directory = work.join(".git");
+        repo.work_tree = work.clone();
+        repo.executable = None;
+        repo.name = "Fixture".into();
+        repo.email = "fixture@example.invalid".into();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .current_dir(&work)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap()
+        };
+        git(&["init", "-b", "main"]);
+        let dir = work.join("profiles/Test");
+        fs::create_dir_all(&dir)?;
+        let file = dir.join("modlist.txt");
+        if let Some(p) = std::env::var_os("VRGIT_TEST_MODLIST") {
+            fs::copy(p, &file)?;
+        } else {
+            fs::write(&file, "+Example")?;
+        }
+        fs::write(dir.join("leave.txt"), "no")?;
+        let files = repo.scan()?;
+        let mut term = Terminal::new(ratatui::backend::TestBackend::new(100, 28))?;
+        let mut keys = vec![];
+        let mut key = |code| keys.push(KeyEvent::new(code, M::NONE));
+        for c in "/modlist".chars() {
+            key(K::Char(c))
+        }
+        for code in [
+            K::Enter,
+            K::Down,
+            K::Down,
+            K::Char('d'),
+            K::Esc,
+            K::Char(' '),
+            K::Tab,
+        ] {
+            key(code)
+        }
+        for c in "enable".chars() {
+            key(K::Char(c))
+        }
+        key(K::Enter);
+        key(K::Char('a'));
+        key(K::Enter);
+        key(K::Char('b'));
+        keys.push(KeyEvent::new(K::Char('s'), M::CONTROL));
+        keys.push(KeyEvent::new(K::Char('q'), M::NONE));
+        let mut keys = keys.into_iter();
+        session(&mut term, cfg, String::new(), files, || {
+            Ok(Event::Key(keys.next().unwrap()))
+        })?;
+        assert_eq!(
+            git(&["log", "-1", "--format=%B"]).trim(),
+            "profiles/Test: enable\n\na\nb"
+        );
+        assert_eq!(git(&["ls-files"]).trim(), "profiles/Test/modlist.txt");
+        assert_eq!(
+            git(&["status", "--porcelain"]).trim(),
+            "?? profiles/Test/leave.txt"
+        );
+        Ok(())
+    }
 }
