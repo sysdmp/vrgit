@@ -51,7 +51,7 @@ git diff --cached --no-textconv -- ModOrganizer.ini
 
 Expect only deletions of matching keys that were present. Review and commit
 the staged change. Git status can still flag a size change with an empty diff.
-vrgit skips those entries.
+Run `vrgit --status` or refresh the UI to clear those entries from Git status.
 
 **Restoring or checking out the INI can reset local UI state.** The removed
 keys are absent from the stored file. This setup is local to the repository.

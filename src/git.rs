@@ -228,6 +228,8 @@ impl Repo {
                 selected: false,
             });
         }
+        // Both refresh and commit use binary search on the selected paths.
+        files.sort_by(|a, b| a.path.cmp(&b.path));
         // Status can report a size change even when a clean filter produces
         // the indexed bytes. Ask Git once for all actual unstaged differences.
         if files.iter().any(|f| f.kind == 'M') {
@@ -243,9 +245,15 @@ impl Repo {
                 "--",
             ])?;
             let changed: std::collections::HashSet<_> = diff.split_terminator('\0').collect();
-            files.retain(|f| f.kind != 'M' || changed.contains(f.path.as_str()));
+            let empty: Vec<_> = files
+                .iter()
+                .filter(|f| f.kind == 'M' && !changed.contains(f.path.as_str()))
+                .collect();
+            if !empty.is_empty() {
+                self.update_index(&self.head()?, &empty, None)?;
+                files.retain(|f| f.kind != 'M' || changed.contains(f.path.as_str()));
+            }
         }
-        files.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(files)
     }
     pub fn preview(&self, f: &File) -> Result<String> {
@@ -283,16 +291,6 @@ impl Repo {
         );
         ensure!(files.iter().any(|f| f.selected), "Select files");
         let fresh = self.scan()?;
-        let verify = || -> Result<()> {
-            ensure!(
-                self.head()? == head
-                    && self.run(&["symbolic-ref", "HEAD"])?.trim()
-                        == format!("refs/heads/{}", self.branch),
-                "Branch or HEAD changed. Refresh."
-            );
-            Ok(())
-        };
-        verify()?;
         let chosen: Vec<_> = files.iter().filter(|f| f.selected).collect();
         for &f in &chosen {
             let i = fresh
@@ -304,6 +302,22 @@ impl Repo {
                 f.path
             );
         }
+        self.update_index(head, &chosen, Some(message))
+    }
+
+    // With no commit message, refresh stat data only. Re-adding a changed
+    // file directly could stage an edit made between the scan and the add.
+    fn update_index(&self, head: &str, chosen: &[&File], message: Option<&str>) -> Result<String> {
+        let verify = || -> Result<()> {
+            ensure!(
+                self.head()? == head
+                    && self.run(&["symbolic-ref", "HEAD"])?.trim()
+                        == format!("refs/heads/{}", self.branch),
+                "Branch or HEAD changed. Refresh."
+            );
+            Ok(())
+        };
+        verify()?;
         let db = self.database()?;
         let index = db.join("index");
         let lock = db.join("index.lock");
@@ -359,7 +373,7 @@ impl Repo {
                 &["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"],
                 &names,
             )?;
-            for f in &chosen {
+            for f in chosen {
                 let path = self.work_tree.join(&f.path);
                 if let Some((size, time)) = f.stamp {
                     let meta = path.metadata()?;
@@ -376,10 +390,17 @@ impl Repo {
                 &["diff", "--cached", "--name-only", "--no-renames", "-z"],
                 b"",
             )?;
-            ensure!(
-                staged == names,
-                "Staged paths differ from selection. Refresh."
-            );
+            if message.is_none() {
+                ensure!(
+                    staged.is_empty(),
+                    "Refresh would stage changes. Scan again."
+                );
+            } else {
+                ensure!(
+                    staged == names,
+                    "Staged paths differ from selection. Refresh."
+                );
+            }
             ensure!(
                 invoke(&["diff-files", "--name-only", "-z"], b"")?
                     .split(|b| *b == 0)
@@ -389,10 +410,17 @@ impl Repo {
                 "Files changed during staging"
             );
             verify()?;
-            invoke(
-                &["commit", "--cleanup=verbatim", "-F", "-"],
-                message.as_bytes(),
-            )?;
+            if let Some(message) = message {
+                invoke(
+                    &["commit", "--cleanup=verbatim", "-F", "-"],
+                    message.as_bytes(),
+                )?;
+            } else {
+                fs::rename(&pending, &lock).context("Cannot prepare refreshed index")?;
+                fs::rename(&lock, &index).context("Cannot publish refreshed index")?;
+                published = true;
+                return Ok(head.to_owned());
+            }
             published = true;
             fs::rename(&pending, &lock)
                 .context("Commit made, rebuild Git index before proceeding")?;
@@ -437,7 +465,7 @@ mod tests {
         (tmp, r)
     }
     #[test]
-    fn skip_filter_only_edits_but_keep_real_changes() -> Result<()> {
+    fn refresh_filter_only_edits_but_keep_real_changes() -> Result<()> {
         let (_tmp, r) = fixture();
         let name = "[test] 雪.cfg";
         let path = r.work_tree.join(name);
@@ -453,10 +481,16 @@ mod tests {
         r.run(&["add", "-A"])?;
         r.run(&["commit", "-m", "initial"])?;
         fs::write(&path, "keep=1\nvolatile=longer\n")?;
-        let index = fs::read(r.directory.join("index"))?;
+        let head = r.head()?;
+        let entries = r.run(&["ls-files", "--stage", "-z"])?;
         assert!(r.run(&["status", "--porcelain", "-z"])?.contains(name));
         assert!(r.scan()?.is_empty());
-        assert_eq!(index, fs::read(r.directory.join("index"))?);
+        assert_eq!(r.head()?, head);
+        assert_eq!(entries, r.run(&["ls-files", "--stage", "-z"])?);
+        assert!(r.run(&["status", "--porcelain", "-z"])?.is_empty());
+        assert_eq!(fs::read_to_string(&path)?, "keep=1\nvolatile=longer\n");
+        r.run(&["rebase", "HEAD"])?;
+        fs::write(&path, "keep=1\nvolatile=longer again\n")?;
 
         fs::write(r.work_tree.join("binary"), [0, 2, 3])?;
         fs::remove_file(r.work_tree.join("removed"))?;
@@ -469,10 +503,18 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("binary", 'M'), ("new.cfg", 'A'), ("removed", 'D')]
         );
+        assert!(!r.run(&["status", "--porcelain", "-z"])?.contains(name));
+        assert_eq!(entries, r.run(&["ls-files", "--stage", "-z"])?);
         fs::write(&path, "keep=2\nvolatile=longer\n")?;
         let mut files = r.scan()?;
         let edited = files.iter_mut().find(|f| f.path == name).unwrap();
         assert!(r.preview(edited)?.contains("+keep=2"));
+        // A real edit reaching the refresh path must never be published.
+        let before = fs::read(r.directory.join("index"))?;
+        let err = r.update_index(&head, &[edited], None).unwrap_err();
+        assert!(err.to_string().contains("would stage changes"));
+        assert_eq!(before, fs::read(r.directory.join("index"))?);
+        assert!(!r.directory.join("index.lock").exists());
         edited.selected = true;
         r.commit(&r.head()?, &files, "update")?;
         assert_eq!(r.run(&["show", &format!("HEAD:{name}")])?, "keep=2\n");
@@ -480,6 +522,39 @@ mod tests {
         r.run(&["config", "filter.strip.clean", "exit 1"])?;
         fs::write(r.work_tree.join(name), "keep=3\nvolatile=more changes\n")?;
         assert!(r.scan().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn refresh_multiple_paths_only_with_a_clean_index() -> Result<()> {
+        let (_tmp, r) = fixture();
+        fs::write(
+            r.directory.join("info/attributes"),
+            "*.cfg -text filter=strip\n",
+        )?;
+        r.run(&["config", "filter.strip.clean", "sed '/^volatile=/d'"])?;
+        let paths = ["a.cfg", "b [2].cfg"];
+        for name in paths {
+            fs::write(r.work_tree.join(name), "keep\nvolatile=x\n")?;
+        }
+        let other = r.work_tree.join("real.txt");
+        fs::write(&other, "one")?;
+        r.run(&["add", "-A"])?;
+        r.run(&["commit", "-m", "initial"])?;
+        for name in paths {
+            fs::write(r.work_tree.join(name), "keep\nvolatile=longer\n")?;
+        }
+        fs::write(&other, "two!")?;
+        r.run(&["add", "real.txt"])?;
+        let staged = fs::read(r.directory.join("index"))?;
+        assert!(r.scan().is_err());
+        assert_eq!(staged, fs::read(r.directory.join("index"))?);
+        r.run(&["restore", "--staged", "--", "real.txt"])?;
+        let files = r.scan()?;
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path, "real.txt");
+        assert_eq!(r.run(&["status", "--porcelain", "-z"])?, " M real.txt\0");
+        assert!(r.run(&["diff", "--cached", "--name-only"])?.is_empty());
         Ok(())
     }
 

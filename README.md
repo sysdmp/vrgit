@@ -18,10 +18,12 @@ For MO2, add `vrgit.exe` to the executable blacklist so it sees the physical
 files. Exclude it from Root Builder's automatic build and cleanup if enabled.
 Check ignore rules for credentials and private files before committing.
 
-Both the UI and `--status` skip tracked modifications when Git finds no
-unstaged difference after applying clean filters. This includes size changes
-that still appear in `git status`. New files and deletions stay visible.
-Display-only textconv rules cannot hide changes from vrgit.
+Both the UI and `--status` refresh Git's cached file metadata when a tracked
+file appears modified but its filtered content matches the index. This clears
+false changes that can block a rebase. vrgit checks the paths in a temporary
+index and discards the refresh if it would stage a change. Working files stay
+untouched. New files, deletions and real edits remain visible. Display-only
+textconv rules cannot hide changes from vrgit.
 
 See the optional [MO2 clean filter example](examples/README.md) for Git for Windows.
 
