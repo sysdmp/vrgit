@@ -18,6 +18,11 @@ For MO2, add `vrgit.exe` to the executable blacklist so it sees the physical
 files. Exclude it from Root Builder's automatic build and cleanup if enabled.
 Check ignore rules for credentials and private files before committing.
 
+Both the UI and `--status` skip tracked modifications when Git finds no
+unstaged difference after applying clean filters. This includes size changes
+that still appear in `git status`. New files and deletions stay visible.
+Display-only textconv rules cannot hide changes from vrgit.
+
 ## Keys
 
 `/` filters, `Space` toggles selection, `d` previews a diff, `r` refreshes.

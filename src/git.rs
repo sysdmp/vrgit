@@ -228,6 +228,23 @@ impl Repo {
                 selected: false,
             });
         }
+        // Status can report a size change even when a clean filter produces
+        // the indexed bytes. Ask Git once for all actual unstaged differences.
+        if files.iter().any(|f| f.kind == 'M') {
+            let diff = self.run(&[
+                "-c",
+                "diff.autoRefreshIndex=true",
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "--name-only",
+                "-z",
+                "--",
+            ])?;
+            let changed: std::collections::HashSet<_> = diff.split_terminator('\0').collect();
+            files.retain(|f| f.kind != 'M' || changed.contains(f.path.as_str()));
+        }
         files.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(files)
     }
@@ -419,6 +436,53 @@ mod tests {
             .unwrap();
         (tmp, r)
     }
+    #[test]
+    fn skip_filter_only_edits_but_keep_real_changes() -> Result<()> {
+        let (_tmp, r) = fixture();
+        let name = "[test] 雪.cfg";
+        let path = r.work_tree.join(name);
+        fs::write(
+            r.directory.join("info/attributes"),
+            "*.cfg -text filter=strip\n",
+        )?;
+        r.run(&["config", "filter.strip.clean", "sed '/^volatile=/d'"])?;
+        r.run(&["config", "filter.strip.required", "true"])?;
+        fs::write(&path, "keep=1\nvolatile=x\n")?;
+        fs::write(r.work_tree.join("binary"), [0, 1])?;
+        fs::write(r.work_tree.join("removed"), "old")?;
+        r.run(&["add", "-A"])?;
+        r.run(&["commit", "-m", "initial"])?;
+        fs::write(&path, "keep=1\nvolatile=longer\n")?;
+        let index = fs::read(r.directory.join("index"))?;
+        assert!(r.run(&["status", "--porcelain", "-z"])?.contains(name));
+        assert!(r.scan()?.is_empty());
+        assert_eq!(index, fs::read(r.directory.join("index"))?);
+
+        fs::write(r.work_tree.join("binary"), [0, 2, 3])?;
+        fs::remove_file(r.work_tree.join("removed"))?;
+        fs::write(r.work_tree.join("new.cfg"), "volatile=x\n")?;
+        let files = r.scan()?;
+        assert_eq!(
+            files
+                .iter()
+                .map(|f| (f.path.as_str(), f.kind))
+                .collect::<Vec<_>>(),
+            [("binary", 'M'), ("new.cfg", 'A'), ("removed", 'D')]
+        );
+        fs::write(&path, "keep=2\nvolatile=longer\n")?;
+        let mut files = r.scan()?;
+        let edited = files.iter_mut().find(|f| f.path == name).unwrap();
+        assert!(r.preview(edited)?.contains("+keep=2"));
+        edited.selected = true;
+        r.commit(&r.head()?, &files, "update")?;
+        assert_eq!(r.run(&["show", &format!("HEAD:{name}")])?, "keep=2\n");
+        assert_eq!(fs::read_to_string(path)?, "keep=2\nvolatile=longer\n");
+        r.run(&["config", "filter.strip.clean", "exit 1"])?;
+        fs::write(r.work_tree.join(name), "keep=3\nvolatile=more changes\n")?;
+        assert!(r.scan().is_err());
+        Ok(())
+    }
+
     #[test]
     fn scope() {
         let rules = Rules::default();
