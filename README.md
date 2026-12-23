@@ -23,6 +23,8 @@ unstaged difference after applying clean filters. This includes size changes
 that still appear in `git status`. New files and deletions stay visible.
 Display-only textconv rules cannot hide changes from vrgit.
 
+See the optional [MO2 clean filter example](examples/README.md) for Git for Windows.
+
 ## Keys
 
 `/` filters, `Space` toggles selection, `d` previews a diff, `r` refreshes.
