@@ -27,6 +27,12 @@ textconv rules cannot hide changes from vrgit.
 
 See the optional [MO2 clean filter example](examples/README.md) for Git for Windows.
 
+For a single mod install, the suggested subject keeps the mod's scope even
+when you also select profile `modlist.txt` files and matching Remember
+Installation Choices saves (`saves_v4/<game>/<mod name>.json`). Changes
+limited to `lastNexusQuery` and `lastNexusUpdate` in other mods' `meta.ini`
+files also keep that scope. All selected files still go into the commit.
+
 ## Keys
 
 `/` filters, `Space` toggles selection, `d` previews a diff, `r` refreshes.

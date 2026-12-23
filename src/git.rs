@@ -24,6 +24,28 @@ pub struct Rules {
     pub scope_depth: BTreeMap<String, usize>,
 }
 impl Rules {
+    pub fn selected_prefix(&self, files: &[File]) -> String {
+        let selected = files.iter().filter(|f| f.selected);
+        let primary = selected
+            .clone()
+            .filter(|f| !f.nexus_timestamps_only)
+            .find_map(|f| mod_folder(&f.path));
+        if let Some(name) = primary.or_else(|| selected.clone().find_map(|f| mod_folder(&f.path)))
+            && selected.clone().all(|f| {
+                (primary.is_some() && f.nexus_timestamps_only)
+                    || mod_folder(&f.path) == Some(name)
+                    || accompanies_mod(&f.path, name)
+            })
+        {
+            return self.prefix(
+                selected
+                    .filter(|f| mod_folder(&f.path) == Some(name))
+                    .map(|f| f.path.as_str()),
+            );
+        }
+        self.prefix(selected.map(|f| f.path.as_str()))
+    }
+
     pub fn prefix<'a>(&self, paths: impl Iterator<Item = &'a str>) -> String {
         let mut scope = None;
         for p in paths {
@@ -49,6 +71,21 @@ impl Rules {
     }
 }
 
+fn mod_folder(path: &str) -> Option<&str> {
+    let (name, _) = path.strip_prefix("mods/")?.split_once('/')?;
+    Some(name)
+}
+
+fn accompanies_mod(path: &str, name: &str) -> bool {
+    if let Some(profile) = path.strip_prefix("profiles/") {
+        return matches!(profile.split_once('/'), Some((_, "modlist.txt")));
+    }
+    path.strip_prefix("plugins/data/remember_installation_choices/saves_v4/")
+        .and_then(|save| save.split_once('/'))
+        .and_then(|(_, file)| file.strip_suffix(".json"))
+        == Some(name)
+}
+
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Repo {
@@ -65,6 +102,17 @@ pub struct File {
     pub kind: char,
     pub stamp: Option<(u64, SystemTime)>,
     pub selected: bool,
+    nexus_timestamps_only: bool,
+}
+impl File {
+    fn modified_meta(&self) -> bool {
+        self.kind == 'M'
+            && self
+                .path
+                .strip_prefix("mods/")
+                .and_then(|p| p.split_once('/'))
+                .is_some_and(|(_, path)| path == "meta.ini")
+    }
 }
 impl Repo {
     fn cmd(&self) -> Command {
@@ -226,6 +274,7 @@ impl Repo {
                 kind,
                 stamp,
                 selected: false,
+                nexus_timestamps_only: false,
             });
         }
         // Both refresh and commit use binary search on the selected paths.
@@ -255,6 +304,34 @@ impl Repo {
             }
         }
         Ok(files)
+    }
+
+    pub fn mark_nexus_timestamps(&self, files: &mut [File]) {
+        // Only the UI needs this hint. If the extra diff fails, keep the normal scope.
+        // --numstat honors -I, whereas --name-only does not. Only this fixed
+        // glob needs pathspec expansion. User paths stay literal elsewhere.
+        if files.iter().any(File::modified_meta)
+            && let Ok(stats) = self.run(&[
+                "--no-literal-pathspecs",
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "--numstat",
+                "-z",
+                "-I^lastNexus(Query|Update)=",
+                "--",
+                ":(glob)mods/*/meta.ini",
+            ])
+        {
+            let substantive: std::collections::HashSet<_> = stats
+                .split_terminator('\0')
+                .filter_map(|line| line.splitn(3, '\t').nth(2))
+                .collect();
+            for file in files.iter_mut().filter(|f| f.modified_meta()) {
+                file.nexus_timestamps_only = !substantive.contains(file.path.as_str());
+            }
+        }
     }
     pub fn preview(&self, f: &File) -> Result<String> {
         let spec = format!("HEAD:{}", f.path);
@@ -556,6 +633,100 @@ mod tests {
         assert_eq!(r.run(&["status", "--porcelain", "-z"])?, " M real.txt\0");
         assert!(r.run(&["diff", "--cached", "--name-only"])?.is_empty());
         Ok(())
+    }
+
+    #[test]
+    fn fomod_install_keeps_all_selected_files() -> Result<()> {
+        let (_tmp, r) = fixture();
+        let rules = Rules::default();
+        let name = "Scrambled Bugs - Vendor Respawn Fix";
+        let parent = "mods/Scrambled Bugs/meta.ini";
+        let list = "profiles/VoidRim/modlist.txt";
+        let meta = format!("mods/{name}/meta.ini");
+        let dll = format!("mods/{name}/SKSE/Plugins/VendorRespawnFix.dll");
+        let ric = format!(
+            "plugins/data/remember_installation_choices/saves_v4/Skyrim_Special_Edition/{name}.json"
+        );
+        let write = |path: &str, data: &str| -> Result<()> {
+            let path = r.work_tree.join(path);
+            fs::create_dir_all(path.parent().unwrap())?;
+            fs::write(path, data)?;
+            Ok(())
+        };
+        write(
+            parent,
+            "version=1\nlastNexusQuery=old\nlastNexusUpdate=old\n",
+        )?;
+        write(list, "base\n")?;
+        r.run(&["add", "-A"])?;
+        r.run(&["commit", "-m", "base"])?;
+        write(
+            parent,
+            "version=1\nlastNexusQuery=newer\nlastNexusUpdate=newer\n",
+        )?;
+        write(list, "base\n+fix\n")?;
+        for path in [&meta, &dll, &ric] {
+            write(path, "added")?;
+        }
+        let mut files = r.scan()?;
+        r.mark_nexus_timestamps(&mut files);
+        let expected = format!("mods/{name}: ");
+        for paths in [
+            vec![&meta[..], list],
+            vec![&meta, &ric],
+            vec![&meta, &ric, list, &dll, parent],
+        ] {
+            for f in &mut files {
+                f.selected = paths.contains(&f.path.as_str());
+            }
+            assert_eq!(rules.selected_prefix(&files), expected);
+        }
+        r.commit(&r.head()?, &files, &format!("{expected}add"))?;
+        let changed = r.run(&["diff", "--name-only", "HEAD^", "HEAD"])?;
+        assert_eq!(changed.lines().count(), 5);
+        assert!(r.scan()?.is_empty());
+
+        write(
+            parent,
+            "version=2\nlastNexusQuery=latest\nlastNexusUpdate=latest\n",
+        )?;
+        write(&meta, "changed")?;
+        let mut files = r.scan()?;
+        r.mark_nexus_timestamps(&mut files);
+        for f in &mut files {
+            f.selected = true;
+        }
+        assert_eq!(rules.selected_prefix(&files), "*: ");
+        Ok(())
+    }
+
+    #[test]
+    fn unrelated_changes_keep_normal_scope() {
+        let rules = Rules::default();
+        let file = |path: &str| File {
+            path: path.into(),
+            kind: 'A',
+            selected: true,
+            stamp: None,
+            nexus_timestamps_only: false,
+        };
+        let list = "profiles/VoidRim/modlist.txt";
+        let ric =
+            "plugins/data/remember_installation_choices/saves_v4/Skyrim_Special_Edition/Other.json";
+        assert_eq!(rules.selected_prefix(&[file(list)]), "profiles/VoidRim: ");
+        assert_eq!(rules.selected_prefix(&[file(ric)]), "plugins/data: ");
+        for other in [
+            ric,
+            "profiles/VoidRim/plugins.txt",
+            "profiles/Test/backup/modlist.txt",
+            "mods/Other/meta.ini",
+            "plugins/data/other/A.json",
+        ] {
+            assert_eq!(
+                rules.selected_prefix(&[file("mods/A/meta.ini"), file(list), file(other)]),
+                "*: "
+            );
+        }
     }
 
     #[test]

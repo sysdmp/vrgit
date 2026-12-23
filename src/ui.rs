@@ -114,6 +114,7 @@ fn session(
     mut files: Vec<File>,
     mut read: impl FnMut() -> io::Result<Event>,
 ) -> Result<()> {
+    cfg.git.mark_nexus_timestamps(&mut files);
     let mut closed = BTreeSet::new();
     let mut state = ListState::default();
     let mut pos = 0usize;
@@ -342,13 +343,12 @@ fn session(
         if refresh {
             head = cfg.git.head()?;
             files = cfg.git.scan()?;
+            cfg.git.mark_nexus_timestamps(&mut files);
         }
         rows = tree(&files, &filter, &closed);
         count = files.iter().filter(|f| f.selected).count();
         if auto {
-            let prefix = cfg
-                .commit
-                .prefix(files.iter().filter(|f| f.selected).map(|f| f.path.as_str()));
+            let prefix = cfg.commit.selected_prefix(&files);
             subject = TextArea::new(vec![prefix]);
             subject.move_cursor(tui_textarea::CursorMove::End);
         }
