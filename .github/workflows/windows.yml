@@ -1,0 +1,52 @@
+name: Windows
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: rustup update stable --no-self-update
+      - run: cargo +stable fmt --check
+      - run: cargo +stable test --locked
+      - run: cargo +stable build --release --locked --target x86_64-pc-windows-msvc
+      - name: Check tag and package Windows x64
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $package = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0]
+          if ($env:GITHUB_REF_NAME -cne "v$($package.version)") { throw 'Tag must match Cargo.toml' }
+          Compress-Archive -LiteralPath 'target/x86_64-pc-windows-msvc/release/vrgit.exe', 'vrgit.example.toml', 'README.md', 'LICENSE' -DestinationPath vrgit-windows-x64.zip
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: windows-x64
+          path: vrgit-windows-x64.zip
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: check
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: windows-x64
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$env:GITHUB_REF_NAME" vrgit-windows-x64.zip --repo "$env:GITHUB_REPOSITORY" --verify-tag --title "vrgit $env:GITHUB_REF_NAME" --generate-notes
