@@ -10,6 +10,10 @@ server preferences, download history and recent file dialog paths. Restoring
 the INI clears those lists. This filter does not scrub other paths, prior
 commits or files packaged directly from the live instance.
 
+In an existing `[Geometry]` section the filter writes a fixed Qt dock and
+toolbar layout with the log hidden. Restoring the INI restores that layout.
+The live window position and size remain local.
+
 This example targets MO2 2.5.2 and uses the sed bundled with Git for Windows.
 
 ## Setup
