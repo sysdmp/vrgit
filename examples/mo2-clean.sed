@@ -8,6 +8,7 @@
     /^ModInfoDialog_(tabText|tabIni|tabImages|ESPs)Splitter_state=/d
     /^ModInfoDialog_(overwrite|overwritten|noConflict)(Expander|Tree)_state=/d
     /^ModInfoDialog_(conflictsAdvancedList|filetree)_state=/d
+    /^__overwriteDialog_(geometry|filesView_state)=/d
 }
 /^\[Widgets\]\r?$/,/^\[/ {
     /^MainWindow_(tabWidget|modList)_index=/d
