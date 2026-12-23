@@ -23,3 +23,7 @@
     s/^size=[0-9]+/size=0/
     /^[0-9]+\\/d
 }
+# Bethesda Plugin Manager Extended list UI state
+/^\[PluginPersistance\]\r?$/,/^\[/ {
+    /^Bethesda%20Plugin%20Manager\\(plugin_list_scroll|pluginList_header|pluginList_expanded)=/d
+}
