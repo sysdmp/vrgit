@@ -13,8 +13,8 @@
     /^MainWindow_(tabWidget|modList)_index=/d
     /^SettingsDialog_tabWidget_index=/d
 }
-# Omit server preferences and history from the stored array.
-/^\[Servers\]\r?$/,/^\[/ {
+# Keep server and recent directory arrays empty in Git.
+/^\[(Servers|recentDirectories)\]\r?$/,/^\[/ {
     s/^size=[0-9]+/size=0/
     /^[0-9]+\\/d
 }

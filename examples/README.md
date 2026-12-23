@@ -3,8 +3,10 @@
 [mo2-clean.sed](mo2-clean.sed) removes frequently changing layout and
 selection keys from the root `ModOrganizer.ini` when Git stages it. It leaves
 the live file alone. Review the key list for your instance before enabling it.
-It also stores an empty `[Servers]` list (`size=0`), omitting local server
-preferences and download history. Restoring the file clears those entries.
+It stores empty `[Servers]` and `[recentDirectories]` lists (`size=0`), omitting
+server preferences, download history and recent file dialog paths. Restoring
+the INI clears those lists. This filter does not scrub other paths, prior
+commits or files packaged directly from the live instance.
 
 This example targets MO2 2.5.2 and uses the sed bundled with Git for Windows.
 
