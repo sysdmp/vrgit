@@ -3,8 +3,8 @@
 [mo2-clean.sed](mo2-clean.sed) removes frequently changing layout and
 selection keys from the root `ModOrganizer.ini` when Git stages it. It leaves
 the live file alone. Review the key list for your instance before enabling it.
-Git records the executable selector at index `1` regardless of the last
-selection in MO2. Restoring the INI also restores that index.
+Git stores the executable selector at index `1` and the Mod Information tab
+at index `8`. Restoring the INI also restores those selections.
 It stores empty `[Servers]` and `[recentDirectories]` lists (`size=0`), omitting
 server preferences, download history and recent file dialog paths. Restoring
 the INI clears those lists. This filter does not scrub other paths, prior

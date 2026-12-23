@@ -13,6 +13,7 @@
 /^\[Widgets\]\r?$/,/^\[/ {
     /^MainWindow_(tabWidget|modList)_index=/d
     s/^MainWindow_executablesListBox_index=-?[0-9]+(\r?)$/MainWindow_executablesListBox_index=1\1/
+    s/^ModInfoDialog_tabWidget_index=-?[0-9]+(\r?)$/ModInfoDialog_tabWidget_index=8\1/
     /^SettingsDialog_tabWidget_index=/d
 }
 # Keep server and recent directory arrays empty in Git.
