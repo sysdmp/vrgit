@@ -3,6 +3,11 @@
 /^\[Geometry\]\r?$/,/^\[/ {
     /^MainWindow_(state|geometry|categoriesSplitter_state)=/d
     /^MainWindow_(espList_state|downloadView_state|modList_state)=/d
+    /^MainWindow_(docks_logDock_size|splitter_state|savegameList_state|dataTree_state)=/d
+    /^(ProfilesDialog|SettingsDialog|EditExecutablesDialog|ModInfoDialog)_geometry=/d
+    /^ModInfoDialog_(tabText|tabIni|tabImages|ESPs)Splitter_state=/d
+    /^ModInfoDialog_(overwrite|overwritten|noConflict)(Expander|Tree)_state=/d
+    /^ModInfoDialog_(conflictsAdvancedList|filetree)_state=/d
 }
 /^\[Widgets\]\r?$/,/^\[/ {
     /^MainWindow_(tabWidget|modList)_index=/d

@@ -1,6 +1,6 @@
 # MO2 clean filter for Git for Windows
 
-[mo2-clean.sed](mo2-clean.sed) removes nine frequently changing layout and
+[mo2-clean.sed](mo2-clean.sed) removes frequently changing layout and
 selection keys from the root `ModOrganizer.ini` when Git stages it. It leaves
 the live file alone. Review the key list for your instance before enabling it.
 This example targets MO2 2.5.2 and uses the sed bundled with Git for Windows.
