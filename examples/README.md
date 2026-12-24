@@ -4,7 +4,8 @@
 selection keys from the root `ModOrganizer.ini` when Git stages it. It leaves
 the live file alone. Review the key list for your instance before enabling it.
 Git stores the executable selector at index `1` and the Mod Information tab
-at index `8`. Restoring the INI also restores those selections.
+at index `8`. The Conflicts subtab defaults to General (index `0`).
+Restoring the INI also restores those selections.
 It stores empty `[Servers]` and `[recentDirectories]` lists (`size=0`), omitting
 server preferences, download history and recent file dialog paths. Restoring
 the INI clears those lists. This filter does not scrub other paths, prior
