@@ -26,10 +26,11 @@ pub struct Rules {
 impl Rules {
     pub fn selected_prefix(&self, files: &[File]) -> String {
         let selected = files.iter().filter(|f| f.selected);
+        let has_plugin = selected.clone().any(|f| is_mod_plugin(&f.path));
         if let Some(name) = selected.clone().find_map(|f| mod_folder(&f.path))
-            && selected
-                .clone()
-                .all(|f| mod_folder(&f.path) == Some(name) || accompanies_mod(&f.path, name))
+            && selected.clone().all(|f| {
+                mod_folder(&f.path) == Some(name) || accompanies_mod(&f.path, name, has_plugin)
+            })
         {
             return self.prefix(
                 selected
@@ -70,9 +71,25 @@ fn mod_folder(path: &str) -> Option<&str> {
     Some(name)
 }
 
-fn accompanies_mod(path: &str, name: &str) -> bool {
+fn is_mod_plugin(path: &str) -> bool {
+    let Some((_, file)) = path.strip_prefix("mods/").and_then(|p| p.split_once('/')) else {
+        return false;
+    };
+    !file.contains('/')
+        && file.rsplit_once('.').is_some_and(|(_, ext)| {
+            ["esp", "esm", "esl"]
+                .iter()
+                .any(|e| ext.eq_ignore_ascii_case(e))
+        })
+}
+
+fn accompanies_mod(path: &str, name: &str, has_plugin: bool) -> bool {
     if let Some(profile) = path.strip_prefix("profiles/") {
-        return matches!(profile.split_once('/'), Some((_, "modlist.txt")));
+        return match profile.split_once('/') {
+            Some((_, "modlist.txt")) => true,
+            Some((_, "plugins.txt" | "loadorder.txt")) => has_plugin,
+            _ => false,
+        };
     }
     path.strip_prefix("plugins/data/remember_installation_choices/saves_v4/")
         .and_then(|save| save.split_once('/'))
@@ -667,15 +684,60 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn unrelated_changes_keep_normal_scope() {
-        let rules = Rules::default();
-        let file = |path: &str| File {
+    fn file(path: &str) -> File {
+        File {
             path: path.into(),
             kind: 'A',
             selected: true,
             stamp: None,
-        };
+        }
+    }
+
+    #[test]
+    fn plugin_install_scope() {
+        let rules = Rules::default();
+        for (name, plugin, ric) in [
+            ("SkyUI", "SkyUI_SE.esp", false),
+            ("SkyUI MCM Helper", "MCMHelper.esp", true),
+            ("Master", "Base.ESM", false),
+            ("Light", "Patch.esl", false),
+        ] {
+            let mut files = vec![
+                file("profiles/VoidRim/plugins.txt"),
+                file("profiles/VoidRim/loadorder.txt"),
+                file("profiles/VoidRim/modlist.txt"),
+                file(&format!("mods/{name}/meta.ini")),
+                file(&format!("mods/{name}/{plugin}")),
+            ];
+            if ric {
+                files.push(file(&format!("plugins/data/remember_installation_choices/saves_v4/Skyrim_Special_Edition/{name}.json")));
+            }
+            assert_eq!(rules.selected_prefix(&files), format!("mods/{name}: "));
+            files[4].selected = false;
+            assert_eq!(rules.selected_prefix(&files), "*: ");
+        }
+        for extra in [
+            "profiles/VoidRim/backup/plugins.txt",
+            "profiles/VoidRim/skyrim.ini",
+            "mods/B/B.esp",
+        ] {
+            assert_eq!(
+                rules.selected_prefix(&[file("mods/A/A.esp"), file(extra)]),
+                "*: "
+            );
+        }
+        assert_eq!(
+            rules.selected_prefix(&[
+                file("mods/A/backup/A.esp"),
+                file("profiles/Test/loadorder.txt")
+            ]),
+            "*: "
+        );
+    }
+
+    #[test]
+    fn unrelated_changes_keep_normal_scope() {
+        let rules = Rules::default();
         let list = "profiles/VoidRim/modlist.txt";
         let ric =
             "plugins/data/remember_installation_choices/saves_v4/Skyrim_Special_Edition/Other.json";

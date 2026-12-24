@@ -30,7 +30,10 @@ See the optional [MO2 clean filter examples](examples/README.md) for Git for Win
 For a single mod install, the suggested subject keeps the mod's scope even
 when you also select profile `modlist.txt` files and matching Remember
 Installation Choices saves (`saves_v4/<game>/<mod name>.json`).
-All selected files still go into the commit. A second mod keeps the normal
+Selecting a top-level ESP, ESM or ESL in that mod also allows profile
+`plugins.txt` and `loadorder.txt` changes in the same scope. This checks
+selected paths only. All selected files still go into the commit.
+A second mod keeps the normal
 fallback scope. The optional metadata filter removes Nexus timestamp churn
 before vrgit sees it.
 
