@@ -114,7 +114,6 @@ fn session(
     mut files: Vec<File>,
     mut read: impl FnMut() -> io::Result<Event>,
 ) -> Result<()> {
-    cfg.git.mark_nexus_timestamps(&mut files);
     let mut closed = BTreeSet::new();
     let mut state = ListState::default();
     let mut pos = 0usize;
@@ -343,7 +342,6 @@ fn session(
         if refresh {
             head = cfg.git.head()?;
             files = cfg.git.scan()?;
-            cfg.git.mark_nexus_timestamps(&mut files);
         }
         rows = tree(&files, &filter, &closed);
         count = files.iter().filter(|f| f.selected).count();

@@ -1,4 +1,4 @@
-# MO2 clean filter for Git for Windows
+# MO2 clean filters for Git for Windows
 
 [mo2-clean.sed](mo2-clean.sed) removes frequently changing layout and
 selection keys from the root `ModOrganizer.ini` when Git stages it. It leaves
@@ -14,47 +14,66 @@ In an existing `[Geometry]` section the filter writes a fixed Qt dock and
 toolbar layout with the log hidden. Restoring the INI restores that layout.
 The live window position and size remain local.
 
-This example targets MO2 2.5.2 and uses the sed bundled with Git for Windows.
+[mo2-meta-clean.sed](mo2-meta-clean.sed) stores populated UTC
+`lastNexusQuery` and `lastNexusUpdate` values in the `[General]` section
+of each mod's `meta.ini` as `2011-11-11T11:11:11Z`. Empty or absent keys
+stay that way. Version changes and `nexusLastModified` remain visible.
+Checking out normalized files can make MO2 consider update checks overdue.
+
+[mo2-plugins-clean.sed](mo2-plugins-clean.sed) replaces Skyrim's exact
+two-line English header at the start of `plugins.txt` with MO2's one-line
+CRLF header. It preserves the remaining bytes, including plugin order,
+activation markers and line endings.
 
 ## Setup
 
-Start with a clean, tracked INI. Close MO2 and run the commands in PowerShell
-from the instance repository root. Adjust the script path to a stable location
-outside the instance. Keep the single quotes around the path inside the command
-if it contains spaces.
+These independent examples target MO2 2.5.2 and Git for Windows. Close MO2
+and start with a clean worktree. Keep the scripts outside the instance with
+LF line endings. Run the commands from the instance repository root in
+PowerShell. Adjust the example paths and use only the filters you want.
 
 ```powershell
 git config --local filter.mo2.clean "sed -b -E -f 'C:/Tools/vrgit/examples/mo2-clean.sed'"
 git config --local filter.mo2.smudge "sed -b -e ''"
 git config --local filter.mo2.required true
+
+git config --local filter.mo2meta.clean "sed -b -E -f 'C:/Tools/vrgit/examples/mo2-meta-clean.sed'"
+git config --local filter.mo2meta.smudge "sed -b -e ''"
+git config --local filter.mo2meta.required true
+
+git config --local filter.mo2plugins.clean "sed -b -E -f 'C:/Tools/vrgit/examples/mo2-plugins-clean.sed'"
+git config --local filter.mo2plugins.smudge "sed -b -e ''"
+git config --local filter.mo2plugins.required true
+
 git rev-parse --git-path info/attributes
 ```
 
-Append this line to the file printed by the last command. Create the file if
-needed. Keep existing rules for other files.
+Append the matching lines to the file printed by the last command. Create it
+if needed. Replace `Example` with your profile name. Quote the whole pattern
+if it contains spaces.
 
 ```gitattributes
 /ModOrganizer.ini -text filter=mo2
+/mods/*/meta.ini -text filter=mo2meta
+/profiles/Example/plugins.txt -text filter=mo2plugins
 ```
 
-The binary flag preserves CRLF. The required driver makes Git report a missing
-script instead of silently staging UI state. The smudge command passes the
-stored bytes through unchanged on checkout.
+Binary mode preserves CRLF. Required drivers report missing scripts.
+The smudge commands pass stored bytes through unchanged on checkout.
 
 ## Verify
 
+Choose only the paths you configured. Use an actual mod name for the
+attribute check.
+
 ```powershell
-git check-attr filter text -- ModOrganizer.ini
-git add --renormalize -- ModOrganizer.ini
-git diff --cached --no-textconv -- ModOrganizer.ini
+git check-attr filter text -- ModOrganizer.ini 'mods/CBBE/meta.ini' 'profiles/Example/plugins.txt'
+git add --renormalize -- ModOrganizer.ini ':(glob)mods/*/meta.ini' 'profiles/Example/plugins.txt'
+git diff --cached --no-textconv
 ```
 
-Expect only deletions of matching keys that were present. Review and commit
-the staged change. Git status can still flag a size change with an empty diff.
-Run `vrgit --status` or refresh the UI to clear those entries from Git status.
-
-**Restoring or checking out the INI can reset local UI state.** The removed
-keys are absent from the stored file. This setup is local to the repository.
-Repeat it for a new clone before staging the INI. To disable it, remove the
-attribute line first, then run `git config --local --remove-section filter.mo2`
-if that section is dedicated to this example.
+Review the staged changes before committing. Git status can flag a size
+change with an empty diff. Run `vrgit --status` or refresh the UI to clear
+those entries. Filters are local to this repository. Repeat setup for a new
+clone before staging. To disable a filter, remove the attribute line first,
+then remove the corresponding local Git configuration section.

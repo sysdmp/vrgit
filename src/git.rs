@@ -26,16 +26,10 @@ pub struct Rules {
 impl Rules {
     pub fn selected_prefix(&self, files: &[File]) -> String {
         let selected = files.iter().filter(|f| f.selected);
-        let primary = selected
-            .clone()
-            .filter(|f| !f.nexus_timestamps_only)
-            .find_map(|f| mod_folder(&f.path));
-        if let Some(name) = primary.or_else(|| selected.clone().find_map(|f| mod_folder(&f.path)))
-            && selected.clone().all(|f| {
-                (primary.is_some() && f.nexus_timestamps_only)
-                    || mod_folder(&f.path) == Some(name)
-                    || accompanies_mod(&f.path, name)
-            })
+        if let Some(name) = selected.clone().find_map(|f| mod_folder(&f.path))
+            && selected
+                .clone()
+                .all(|f| mod_folder(&f.path) == Some(name) || accompanies_mod(&f.path, name))
         {
             return self.prefix(
                 selected
@@ -102,17 +96,6 @@ pub struct File {
     pub kind: char,
     pub stamp: Option<(u64, SystemTime)>,
     pub selected: bool,
-    nexus_timestamps_only: bool,
-}
-impl File {
-    fn modified_meta(&self) -> bool {
-        self.kind == 'M'
-            && self
-                .path
-                .strip_prefix("mods/")
-                .and_then(|p| p.split_once('/'))
-                .is_some_and(|(_, path)| path == "meta.ini")
-    }
 }
 impl Repo {
     fn cmd(&self) -> Command {
@@ -274,7 +257,6 @@ impl Repo {
                 kind,
                 stamp,
                 selected: false,
-                nexus_timestamps_only: false,
             });
         }
         // Both refresh and commit use binary search on the selected paths.
@@ -306,33 +288,6 @@ impl Repo {
         Ok(files)
     }
 
-    pub fn mark_nexus_timestamps(&self, files: &mut [File]) {
-        // Only the UI needs this hint. If the extra diff fails, keep the normal scope.
-        // --numstat honors -I, whereas --name-only does not. Only this fixed
-        // glob needs pathspec expansion. User paths stay literal elsewhere.
-        if files.iter().any(File::modified_meta)
-            && let Ok(stats) = self.run(&[
-                "--no-literal-pathspecs",
-                "diff",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-renames",
-                "--numstat",
-                "-z",
-                "-I^lastNexus(Query|Update)=",
-                "--",
-                ":(glob)mods/*/meta.ini",
-            ])
-        {
-            let substantive: std::collections::HashSet<_> = stats
-                .split_terminator('\0')
-                .filter_map(|line| line.splitn(3, '\t').nth(2))
-                .collect();
-            for file in files.iter_mut().filter(|f| f.modified_meta()) {
-                file.nexus_timestamps_only = !substantive.contains(file.path.as_str());
-            }
-        }
-    }
     pub fn preview(&self, f: &File) -> Result<String> {
         let spec = format!("HEAD:{}", f.path);
         let old = if f.kind == 'A' {
@@ -653,28 +608,43 @@ mod tests {
             fs::write(path, data)?;
             Ok(())
         };
-        write(
-            parent,
-            "version=1\nlastNexusQuery=old\nlastNexusUpdate=old\n",
+        fs::write(
+            r.directory.join("info/attributes"),
+            "/mods/*/meta.ini -text filter=mo2meta\n",
         )?;
+        fs::write(
+            r.directory.join("meta.sed"),
+            include_bytes!("../examples/mo2-meta-clean.sed"),
+        )?;
+        r.run(&[
+            "config",
+            "filter.mo2meta.clean",
+            "sed -b -E -f ../split.git/meta.sed",
+        ])?;
+        r.run(&["config", "filter.mo2meta.required", "true"])?;
+        r.run(&["config", "filter.mo2meta.smudge", "sed -b -e ''"])?;
+        let initial = "[General]\r\nversion=1\r\nlastNexusQuery=2026-12-23T12:13:43Z\r\nlastNexusUpdate=2026-12-23T12:13:43Z\r\n";
+        write(parent, initial)?;
         write(list, "base\n")?;
         r.run(&["add", "-A"])?;
         r.run(&["commit", "-m", "base"])?;
-        write(
-            parent,
-            "version=1\nlastNexusQuery=newer\nlastNexusUpdate=newer\n",
-        )?;
+        let updated = initial.replace("12:13:43", "12:16:42");
+        write(parent, &updated)?;
+        assert_eq!(
+            r.run(&["show", &format!("HEAD:{parent}")])?,
+            initial.replace("2026-12-23T12:13:43Z", "2011-11-11T11:11:11Z")
+        );
         write(list, "base\n+fix\n")?;
         for path in [&meta, &dll, &ric] {
             write(path, "added")?;
         }
         let mut files = r.scan()?;
-        r.mark_nexus_timestamps(&mut files);
+        assert!(!files.iter().any(|f| f.path == parent));
         let expected = format!("mods/{name}: ");
         for paths in [
             vec![&meta[..], list],
             vec![&meta, &ric],
-            vec![&meta, &ric, list, &dll, parent],
+            vec![&meta, &ric, list, &dll],
         ] {
             for f in &mut files {
                 f.selected = paths.contains(&f.path.as_str());
@@ -683,16 +653,13 @@ mod tests {
         }
         r.commit(&r.head()?, &files, &format!("{expected}add"))?;
         let changed = r.run(&["diff", "--name-only", "HEAD^", "HEAD"])?;
-        assert_eq!(changed.lines().count(), 5);
+        assert_eq!(changed.lines().count(), 4);
+        assert_eq!(fs::read_to_string(r.work_tree.join(parent))?, updated);
         assert!(r.scan()?.is_empty());
 
-        write(
-            parent,
-            "version=2\nlastNexusQuery=latest\nlastNexusUpdate=latest\n",
-        )?;
+        write(parent, &updated.replace("version=1", "version=2"))?;
         write(&meta, "changed")?;
         let mut files = r.scan()?;
-        r.mark_nexus_timestamps(&mut files);
         for f in &mut files {
             f.selected = true;
         }
@@ -708,7 +675,6 @@ mod tests {
             kind: 'A',
             selected: true,
             stamp: None,
-            nexus_timestamps_only: false,
         };
         let list = "profiles/VoidRim/modlist.txt";
         let ric =

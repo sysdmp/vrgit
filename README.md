@@ -25,13 +25,14 @@ index and discards the refresh if it would stage a change. Working files stay
 untouched. New files, deletions and real edits remain visible. Display-only
 textconv rules cannot hide changes from vrgit.
 
-See the optional [MO2 clean filter example](examples/README.md) for Git for Windows.
+See the optional [MO2 clean filter examples](examples/README.md) for Git for Windows.
 
 For a single mod install, the suggested subject keeps the mod's scope even
 when you also select profile `modlist.txt` files and matching Remember
-Installation Choices saves (`saves_v4/<game>/<mod name>.json`). Changes
-limited to `lastNexusQuery` and `lastNexusUpdate` in other mods' `meta.ini`
-files also keep that scope. All selected files still go into the commit.
+Installation Choices saves (`saves_v4/<game>/<mod name>.json`).
+All selected files still go into the commit. A second mod keeps the normal
+fallback scope. The optional metadata filter removes Nexus timestamp churn
+before vrgit sees it.
 
 ## Keys
 
