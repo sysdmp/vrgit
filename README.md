@@ -37,6 +37,15 @@ A second mod keeps the normal
 fallback scope. The optional metadata filter removes Nexus timestamp churn
 before vrgit sees it.
 
+For a tracked tool install or update, selecting files under one
+`tools/<tool>/` directory and one `mods/<name>/meta.ini` suggests
+`tools/<tool>: ` by default. The folder names can differ. Profile
+`modlist.txt` files and matching Remember Installation Choices saves
+can accompany the install. Other selected files keep the normal scope
+rules. For example, select xEdit and its tracking mod together for
+`tools/xEdit: install xEdit`. A script edit alone can still use
+`tools/xEdit/Edit Scripts: `.
+
 ## Keys
 
 `/` filters, `Space` toggles selection, `d` previews a diff, `r` refreshes.

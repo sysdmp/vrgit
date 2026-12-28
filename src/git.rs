@@ -26,6 +26,22 @@ pub struct Rules {
 impl Rules {
     pub fn selected_prefix(&self, files: &[File]) -> String {
         let selected = files.iter().filter(|f| f.selected);
+        if let Some(tool) = selected.clone().find_map(|f| tool_folder(&f.path))
+            && let Some(name) = selected.clone().find_map(|f| mod_folder(&f.path))
+        {
+            let meta = format!("mods/{name}/meta.ini");
+            if selected.clone().any(|f| f.path == meta)
+                && selected.clone().all(|f| {
+                    tool_folder(&f.path) == Some(tool)
+                        || f.path == meta
+                        || accompanies_mod(&f.path, name, false)
+                })
+            {
+                // Scope the whole install together even across nested tool directories.
+                let root = format!("tools/{tool}/");
+                return self.prefix(std::iter::once(root.as_str()));
+            }
+        }
         let has_plugin = selected.clone().any(|f| is_mod_plugin(&f.path));
         if let Some(name) = selected.clone().find_map(|f| mod_folder(&f.path))
             && selected.clone().all(|f| {
@@ -64,6 +80,11 @@ impl Rules {
         }
         scope.map_or(String::new(), |s| format!("{s}: "))
     }
+}
+
+fn tool_folder(path: &str) -> Option<&str> {
+    let (name, _) = path.strip_prefix("tools/")?.split_once('/')?;
+    Some(name)
 }
 
 fn mod_folder(path: &str) -> Option<&str> {
@@ -691,6 +712,44 @@ mod tests {
             selected: true,
             stamp: None,
         }
+    }
+
+    #[test]
+    fn tool_install_scope() {
+        let mut rules = Rules::default();
+        let mut files = vec![
+            file("tools/DIP/7-zip/7z.dll"),
+            file("mods/Dynamic Interface Patcher/meta.ini"),
+            file("profiles/VoidRim/modlist.txt"),
+            file("tools/DIP/DIP.exe"),
+            file(
+                "plugins/data/remember_installation_choices/saves_v4/Skyrim/Dynamic Interface Patcher.json",
+            ),
+        ];
+        assert_eq!(rules.selected_prefix(&files), "tools/DIP: ");
+        assert_eq!(rules.selected_prefix(&files[..2]), "tools/DIP: ");
+        assert_eq!(rules.selected_prefix(&files[..1]), "tools/DIP/7-zip: ");
+        for other in [
+            "tools/xEdit/xTESEdit.exe",
+            "tools/README.md",
+            "mods/Other/meta.ini",
+            "mods/Dynamic Interface Patcher/extra.txt",
+            "profiles/VoidRim/skyrim.ini",
+            "profiles/VoidRim/plugins.txt",
+            "ModOrganizer.ini",
+            "plugins/data/remember_installation_choices/saves_v4/Skyrim/Other.json",
+        ] {
+            files.push(file(other));
+            assert_eq!(rules.selected_prefix(&files), "*: ", "{other}");
+            files.last_mut().unwrap().selected = false;
+            assert_eq!(rules.selected_prefix(&files), "tools/DIP: ");
+            files.pop();
+        }
+        files[1].selected = false;
+        assert_eq!(rules.selected_prefix(&files), "*: ");
+        files[1].selected = true;
+        rules.scope_depth.insert("tools".into(), 1);
+        assert_eq!(rules.selected_prefix(&files), "tools: ");
     }
 
     #[test]
