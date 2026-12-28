@@ -46,6 +46,18 @@ rules. For example, select xEdit and its tracking mod together for
 `tools/xEdit: install xEdit`. A script edit alone can still use
 `tools/xEdit/Edit Scripts: `.
 
+For MO2 plugins, select one tracking mod's `meta.ini` alongside the
+plugin files. A package folder or a top-level Python or DLL filename
+supplies the scope, such as `plugins/rootbuilder: ` or `plugins/DDSPreview: `.
+Supporting files in `plugins/data/` can accompany the plugin. Multiple
+plugin names suggest `plugins: `.
+
+Selecting `stylesheets/` files with the tracker suggests the tracking
+mod's name, such as `stylesheets/Void Theme: `, even with multiple
+palettes and a companion plugin. Both rules allow profile modlists and
+matching installer saves. Leave unrelated edits such as `ModOrganizer.ini`
+unselected to keep the suggested scope. The action is yours to type.
+
 ## Keys
 
 `/` filters, `Space` toggles selection, `d` previews a diff, `r` refreshes.

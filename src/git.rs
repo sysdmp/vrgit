@@ -26,21 +26,11 @@ pub struct Rules {
 impl Rules {
     pub fn selected_prefix(&self, files: &[File]) -> String {
         let selected = files.iter().filter(|f| f.selected);
-        if let Some(tool) = selected.clone().find_map(|f| tool_folder(&f.path))
-            && let Some(name) = selected.clone().find_map(|f| mod_folder(&f.path))
+        if let Some(name) = selected.clone().find_map(|f| mod_folder(&f.path))
+            && let Some(root) =
+                tracked_install_scope(selected.clone().map(|f| f.path.as_str()), name)
         {
-            let meta = format!("mods/{name}/meta.ini");
-            if selected.clone().any(|f| f.path == meta)
-                && selected.clone().all(|f| {
-                    tool_folder(&f.path) == Some(tool)
-                        || f.path == meta
-                        || accompanies_mod(&f.path, name, false)
-                })
-            {
-                // Scope the whole install together even across nested tool directories.
-                let root = format!("tools/{tool}/");
-                return self.prefix(std::iter::once(root.as_str()));
-            }
+            return self.prefix(std::iter::once(root.as_str()));
         }
         let has_plugin = selected.clone().any(|f| is_mod_plugin(&f.path));
         if let Some(name) = selected.clone().find_map(|f| mod_folder(&f.path))
@@ -82,6 +72,65 @@ impl Rules {
     }
 }
 
+const RIC_SAVES: &str = "plugins/data/remember_installation_choices/saves_v4/";
+
+fn tracked_install_scope<'a>(paths: impl Iterator<Item = &'a str>, name: &str) -> Option<String> {
+    let meta = format!("mods/{name}/meta.ini");
+    let mut tracked = false;
+    let mut stylesheet = false;
+    let mut tool = None;
+    let mut plugin = None;
+    let mut multiple = false;
+    let mut plugin_data = false;
+    for path in paths {
+        if path == meta {
+            tracked = true;
+        } else if accompanies_mod(path, name, false) {
+            continue;
+        } else if let Some(folder) = tool_folder(path) {
+            if tool.replace(folder).is_some_and(|old| old != folder) {
+                return None;
+            }
+        } else if path.starts_with("stylesheets/") {
+            stylesheet = true;
+        } else if path.starts_with(RIC_SAVES) {
+            // A save for another mod is unrelated, even inside plugins/data.
+            return None;
+        } else if path.starts_with("plugins/data/") {
+            plugin_data = true;
+        } else {
+            let entry = path.strip_prefix("plugins/")?;
+            let id = match entry.split_once('/') {
+                Some((folder, _)) => folder,
+                None => {
+                    let (stem, ext) = entry.rsplit_once('.')?;
+                    if !ext.eq_ignore_ascii_case("py") && !ext.eq_ignore_ascii_case("dll") {
+                        return None;
+                    }
+                    stem
+                }
+            };
+            multiple |= plugin.replace(id).is_some_and(|old| old != id);
+        }
+    }
+    if !tracked {
+        return None;
+    }
+    if let Some(tool) = tool {
+        return (!stylesheet && plugin.is_none() && !plugin_data).then(|| format!("tools/{tool}/"));
+    }
+    // Use the tracking mod name for a theme with multiple palettes and a companion.
+    if stylesheet {
+        return Some(format!("stylesheets/{name}/"));
+    }
+    let id = plugin?;
+    Some(if multiple {
+        "plugins/".into()
+    } else {
+        format!("plugins/{id}/")
+    })
+}
+
 fn tool_folder(path: &str) -> Option<&str> {
     let (name, _) = path.strip_prefix("tools/")?.split_once('/')?;
     Some(name)
@@ -112,7 +161,7 @@ fn accompanies_mod(path: &str, name: &str, has_plugin: bool) -> bool {
             _ => false,
         };
     }
-    path.strip_prefix("plugins/data/remember_installation_choices/saves_v4/")
+    path.strip_prefix(RIC_SAVES)
         .and_then(|save| save.split_once('/'))
         .and_then(|(_, file)| file.strip_suffix(".json"))
         == Some(name)
@@ -712,6 +761,94 @@ mod tests {
             selected: true,
             stamp: None,
         }
+    }
+
+    #[test]
+    fn tracked_mo2_plugin_scopes() {
+        let mut rules = Rules::default();
+        for (paths, expected) in [
+            (
+                vec!["plugins/voidrim_helper.py"],
+                "plugins/voidrim_helper: ",
+            ),
+            (vec!["plugins/bsplugins.dll"], "plugins/bsplugins: "),
+            (
+                vec![
+                    "plugins/rootbuilder/__init__.py",
+                    "plugins/rootbuilder/plugin/sub.py",
+                ],
+                "plugins/rootbuilder: ",
+            ),
+            (
+                vec!["plugins/data/DDS/DDSFile.py", "plugins/DDSPreview.py"],
+                "plugins/DDSPreview: ",
+            ),
+            (
+                vec![
+                    "plugins/preview_nif.dll",
+                    "plugins/preview_nif_browser.dll",
+                    "plugins/data/shaders/a.vert",
+                ],
+                "plugins: ",
+            ),
+        ] {
+            let mut files = vec![
+                file("mods/Tracker/meta.ini"),
+                file("profiles/VoidRim/modlist.txt"),
+                file("plugins/data/remember_installation_choices/saves_v4/Skyrim/Tracker.json"),
+            ];
+            files.extend(paths.into_iter().map(file));
+            assert_eq!(rules.selected_prefix(&files), expected);
+            files.reverse();
+            assert_eq!(rules.selected_prefix(&files), expected);
+        }
+        rules.scope_depth.insert("plugins".into(), 1);
+        assert_eq!(
+            rules.selected_prefix(&[file("mods/Tracker/meta.ini"), file("plugins/bsplugins.dll")]),
+            "plugins: "
+        );
+    }
+
+    #[test]
+    fn stylesheet_precedes_companion() {
+        let mut rules = Rules::default();
+        let mut files = vec![
+            file("mods/Void Theme/meta.ini"),
+            file("profiles/VoidRim/modlist.txt"),
+            file("plugins/Void-theme.py"),
+            file("stylesheets/Void.qss"),
+            file("stylesheets/Void Light.qss"),
+            file("stylesheets/Void/shared/indicators/checkbox-checked-selected.svg"),
+            file("stylesheets/Void/LICENSE"),
+        ];
+        assert_eq!(rules.selected_prefix(&files), "stylesheets/Void Theme: ");
+        files[2].selected = false;
+        assert_eq!(rules.selected_prefix(&files), "stylesheets/Void Theme: ");
+        for f in &mut files[3..] {
+            f.selected = false;
+        }
+        files[2].selected = true;
+        assert_eq!(rules.selected_prefix(&files), "plugins/Void-theme: ");
+        for other in [
+            "mods/Other/meta.ini",
+            "mods/Void Theme/extra.txt",
+            "tools/X/x.exe",
+            "profiles/VoidRim/plugins.txt",
+            "ModOrganizer.ini",
+            "plugins/data/remember_installation_choices/saves_v4/Skyrim/Other.json",
+        ] {
+            files.push(file(other));
+            assert_eq!(rules.selected_prefix(&files), "*: ", "{other}");
+            files[3].selected = true;
+            assert_eq!(rules.selected_prefix(&files), "*: ", "{other}");
+            files[3].selected = false;
+            files.pop();
+        }
+        files[3].selected = true;
+        rules.max_scope_depth = Some(1);
+        assert_eq!(rules.selected_prefix(&files), "stylesheets: ");
+        files[0].selected = false;
+        assert_eq!(rules.selected_prefix(&files), "*: ");
     }
 
     #[test]
